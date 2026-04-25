@@ -17,3 +17,6 @@ target_include_directories(anybody PUBLIC include)
 # Demo
 add_executable(anybody_demo demo/main.cpp)
 target_link_libraries(anybody_demo PRIVATE anybody)
+
+# Render sub-project
+add_subdirectory(render)
