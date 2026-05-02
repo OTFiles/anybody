@@ -56,7 +56,6 @@ static inline double dot3(const int g[3], double x, double y, double z) {
 }
 
 double StarSurface::simplex3d(double x, double y, double z) {
-    // Skewing factors for 3D simplex
     static const double F3 = 1.0 / 3.0;
     static const double G3 = 1.0 / 6.0;
 
@@ -119,43 +118,176 @@ double StarSurface::simplex3d(double x, double y, double z) {
     return 32.0 * (n0 + n1 + n2 + n3);
 }
 
+double StarSurface::fbm(double x, double y, double z, int octaves, double lacunarity, double gain) {
+    double value = 0.0;
+    double amplitude = 1.0;
+    double frequency = 1.0;
+    for (int i = 0; i < octaves; ++i) {
+        value += amplitude * simplex3d(x * frequency, y * frequency, z * frequency);
+        amplitude *= gain;
+        frequency *= lacunarity;
+    }
+    return value;
+}
+
 double StarSurface::limb_darkening(double cos_theta, double u) {
     double val = 1.0 - u * (1.0 - cos_theta);
     return std::max(0.0, val);
 }
 
-double StarSurface::compute(double theta, double phi, double time, int seed) {
-    // Map spherical coordinates to 3D noise input
-    // theta: polar angle from normal (0 = center, pi/2 = limb)
-    // phi: azimuthal angle
-    double scale = 3.0; // Frequency of surface features
-    double time_scale = 0.1; // Slow evolution
+StarSurface::Params StarSurface::params_from_mass(double mass_solar) {
+    Params p;
+    double temp = StarColor::mass_to_temperature(mass_solar);
 
-    // Convert to Cartesian on a sphere for seamless tiling
+    // Cooler stars (M/K type): larger, darker spots; bigger granules; strong limb darkening
+    // Hotter stars (A/O type): smaller spots; finer granulation; weaker limb darkening; brighter corona
+    if (temp < 4000) {
+        // M/K type
+        p.spot_threshold = -0.3;   // More frequent spots
+        p.spot_darkening = 0.45;   // Very dark spots
+        p.granule_scale = 2.0;    // Large granules
+        p.granule_contrast = 0.20; // Strong contrast
+        p.facula_strength = 0.05;  // Weak faculae
+        p.corona_intensity = 0.15; // Faint corona
+        p.corona_color_shift = 0.0;// Reddish corona
+        p.limb_u = 0.75;          // Strong limb darkening
+    } else if (temp < 6000) {
+        // G type (Sun-like)
+        p.spot_threshold = -0.4;
+        p.spot_darkening = 0.35;
+        p.granule_scale = 3.0;
+        p.granule_contrast = 0.15;
+        p.facula_strength = 0.10;
+        p.corona_intensity = 0.25;
+        p.corona_color_shift = 0.3;
+        p.limb_u = 0.60;
+    } else if (temp < 10000) {
+        // F/A type
+        p.spot_threshold = -0.55;
+        p.spot_darkening = 0.20;
+        p.granule_scale = 4.0;
+        p.granule_contrast = 0.08;
+        p.facula_strength = 0.15;
+        p.corona_intensity = 0.35;
+        p.corona_color_shift = 0.6;
+        p.limb_u = 0.45;
+    } else {
+        // B/O type
+        p.spot_threshold = -0.7;   // Rare spots
+        p.spot_darkening = 0.10;
+        p.granule_scale = 5.0;    // Very fine granulation
+        p.granule_contrast = 0.04;
+        p.facula_strength = 0.20;
+        p.corona_intensity = 0.50; // Bright corona
+        p.corona_color_shift = 1.0;// Bluish corona
+        p.limb_u = 0.35;
+    }
+
+    return p;
+}
+
+double StarSurface::detail_blend(int pixel_r) {
+    // Smooth blend from 0 (no detail) at small apparent size to 1 (full detail)
+    // Transition over pixel_r 8..25
+    if (pixel_r <= 8) return 0.0;
+    if (pixel_r >= 25) return 1.0;
+    double t = (pixel_r - 8) / 17.0;
+    return t * t * (3.0 - 2.0 * t); // smoothstep
+}
+
+void StarSurface::compute(double cos_theta, double phi, double time, int seed,
+                          const Params& params,
+                          double& out_r, double& out_g, double& out_b) {
+    double theta = std::acos(std::clamp(cos_theta, -1.0, 1.0));
+
+    // Map spherical coordinates to 3D noise input
     double sin_t = std::sin(theta);
     double cos_t = std::cos(theta);
+
+    double scale = params.granule_scale;
+    double time_scale = 0.08;
+
     double nx = sin_t * std::cos(phi) * scale;
     double ny = sin_t * std::sin(phi) * scale;
-    double nz = cos_t * scale + seed * 17.3; // Offset by seed
+    double nz = cos_t * scale + seed * 17.3;
     double nt = time * time_scale;
 
-    // Large-scale convection (low frequency)
-    double convection = simplex3d(nx, ny, nz + nt) * 0.15;
+    // 1. Large-scale convection (2 octaves, low frequency)
+    double convection = fbm(nx, ny, nz + nt, 2, 2.0, 0.5) * params.granule_contrast;
 
-    // Medium-scale detail
-    double detail = simplex3d(nx * 3.0, ny * 3.0, nz * 3.0 + nt * 2.0) * 0.08;
+    // 2. Fine granulation (3 octaves, higher frequency)
+    double granulation = fbm(nx * 2.5, ny * 2.5, nz * 2.5 + nt * 1.5, 3, 2.0, 0.5) * params.granule_contrast * 0.4;
 
-    // Dark spots / sunspots (rare, when noise is very negative)
-    double spot_noise = simplex3d(nx * 2.0 + 100, ny * 2.0 + 200, nz * 2.0 + 300 + nt);
-    double spot = (spot_noise < -0.5) ? -0.30 : 0.0;
+    // 3. Very fine detail (2 octaves, highest frequency)
+    double detail = fbm(nx * 8.0, ny * 8.0, nz * 8.0 + nt * 3.0, 2, 2.0, 0.5) * params.granule_contrast * 0.1;
 
-    // Combined modulation
-    double modulation = 1.0 + convection + detail + spot;
+    // 4. Sunspots (using separate noise channel)
+    double spot_noise = simplex3d(nx * 1.5 + 50, ny * 1.5 + 80, nz * 1.5 + 120 + nt * 0.3);
+    double spot = 0.0;
+    if (spot_noise < params.spot_threshold) {
+        // Smooth spot edge: darker toward center of spot
+        double spot_center = (params.spot_threshold - spot_noise) / (1.0 + std::abs(params.spot_threshold));
+        spot = -spot_center * params.spot_darkening;
+    }
 
-    // Limb darkening
-    double ld = limb_darkening(cos_t);
+    // 5. Faculae (bright regions near spots, more visible toward limb)
+    double facula_noise = simplex3d(nx * 1.5 + 50 + 30, ny * 1.5 + 80 + 30, nz * 1.5 + 120 + nt * 0.3);
+    double facula = 0.0;
+    if (facula_noise > 0.5 && cos_theta < 0.7) {
+        // Faculae are brighter at the limb
+        double limb_boost = (1.0 - cos_theta) * 2.0;
+        facula = (facula_noise - 0.5) * params.facula_strength * limb_boost;
+    }
 
-    return modulation * ld;
+    // Combined brightness modulation
+    double brightness = 1.0 + convection + granulation + detail + spot + facula;
+
+    // 6. Limb darkening with chromatic shift
+    // Red channel: weaker limb darkening (redder at edge)
+    double ld_r = limb_darkening(cos_theta, params.limb_u * 0.85);
+    // Green channel: standard
+    double ld_g = limb_darkening(cos_theta, params.limb_u);
+    // Blue channel: stronger limb darkening (blue drops off faster)
+    double ld_b = limb_darkening(cos_theta, params.limb_u * 1.2);
+
+    out_r = brightness * ld_r;
+    out_g = brightness * ld_g;
+    out_b = brightness * ld_b;
+}
+
+void StarSurface::compute_corona(double r_ratio, double phi, double time, int seed,
+                                 const Params& params,
+                                 double& out_r, double& out_g, double& out_b) {
+    // r_ratio = distance from center / star radius, >= 1.0
+    double dist = r_ratio - 1.0; // Distance above surface in radii
+
+    // Base corona brightness: exponential decay (K corona)
+    double k_corona = std::exp(-dist * 2.5) * params.corona_intensity;
+
+    // F corona (outer, dust-scattered): slower decay
+    double f_corona = std::exp(-dist * 0.8) * params.corona_intensity * 0.15;
+
+    // Streamers: elongated structures from noise
+    double streamer_scale = 1.5;
+    double nx = std::cos(phi) * streamer_scale;
+    double ny = std::sin(phi) * streamer_scale;
+    double nz = seed * 7.1;
+    double nt = time * 0.03;
+
+    // Streamer shape: modulated by angular position
+    double streamer_noise = simplex3d(nx, ny, nz + nt);
+    double streamer = std::max(0.0, streamer_noise) * std::exp(-dist * 1.5) * params.corona_intensity * 0.5;
+
+    // Combine
+    double total = k_corona + f_corona + streamer;
+
+    // Chromatic: corona is whiter than the star, shifted by temperature
+    // Hot stars → bluer corona; cool stars → redder corona
+    double shift = params.corona_color_shift;
+    // shift: 0 = red corona, 1 = blue corona
+    out_r = total * (1.0 - shift * 0.3);
+    out_g = total * (0.9 + shift * 0.1);
+    out_b = total * (0.7 + shift * 0.5);
 }
 
 } // namespace anybody

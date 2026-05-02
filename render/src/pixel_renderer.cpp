@@ -97,64 +97,97 @@ void PixelRenderer::draw_body(const Body& body,
     // Star base color from mass
     StarColor color = StarColor::from_mass(body.mass());
 
-    // Check if close enough for surface detail
-    double dist_to_surface = (cam_pos - body.position()).length() - body.radius();
-    bool close_up = dist_to_surface < body.radius() * 5.0;
+    // Surface parameters (temperature-dependent)
+    StarSurface::Params params = StarSurface::params_from_mass(body.mass());
 
-    // Draw the stellar disk
-    for (int dy = -pixel_r; dy <= pixel_r; ++dy) {
-        for (int dx = -pixel_r; dx <= pixel_r; ++dx) {
+    // Smooth detail blend based on apparent size (no hard threshold)
+    double detail = StarSurface::detail_blend(pixel_r);
+
+    // Compute corona extent: how many pixels beyond the disk to render corona
+    // Corona extends to ~3 radii from center
+    int corona_pixel_r = pixel_r * 3;
+
+    // Total rendering extent: corona + glow
+    int render_r = corona_pixel_r + std::max(4, pixel_r / 4);
+
+    for (int dy = -render_r; dy <= render_r; ++dy) {
+        for (int dx = -render_r; dx <= render_r; ++dx) {
             double r2 = static_cast<double>(dx * dx + dy * dy) / (pixel_r * pixel_r);
-            if (r2 > 1.0) continue;
+            if (r2 > static_cast<double>(render_r * render_r) / (pixel_r * pixel_r)) continue;
 
             int px = screen_x + dx;
             int py = screen_y + dy;
 
-            double cos_theta = std::sqrt(std::max(0.0, 1.0 - r2)); // cos of angle from normal
+            double r = std::sqrt(r2); // Distance from center in radii
 
-            // Surface detail (close-up)
-            double brightness = 1.0;
-            if (close_up && pixel_r > 5) {
-                double theta = std::acos(cos_theta);
-                double phi = std::atan2(static_cast<double>(dy), static_cast<double>(dx));
-                brightness = StarSurface::compute(theta, phi, time, body.id());
+            if (r <= 1.0) {
+                // === STELLAR DISK ===
+                double cos_theta = std::sqrt(std::max(0.0, 1.0 - r2));
+
+                double mod_r = 1.0, mod_g = 1.0, mod_b = 1.0;
+
+                if (detail > 0.0 && pixel_r > 3) {
+                    // Full surface computation
+                    double phi = std::atan2(static_cast<double>(dy), static_cast<double>(dx));
+
+                    double surf_r, surf_g, surf_b;
+                    StarSurface::compute(cos_theta, phi, time, body.id(), params,
+                                         surf_r, surf_g, surf_b);
+
+                    // Blend between simple limb darkening and full surface
+                    double simple_ld = StarSurface::limb_darkening(cos_theta, params.limb_u);
+                    mod_r = simple_ld + detail * (surf_r - simple_ld);
+                    mod_g = simple_ld + detail * (surf_g - simple_ld);
+                    mod_b = simple_ld + detail * (surf_b - simple_ld);
+                } else {
+                    // Simple limb darkening for distant/small stars
+                    double ld = StarSurface::limb_darkening(cos_theta, params.limb_u);
+                    mod_r = ld;
+                    mod_g = ld;
+                    mod_b = ld;
+                }
+
+                int cr = static_cast<int>(color.r * mod_r);
+                int cg = static_cast<int>(color.g * mod_g);
+                int cb = static_cast<int>(color.b * mod_b);
+
+                set_pixel(px, py, static_cast<float>(sz),
+                          static_cast<uint8_t>(std::clamp(cr, 0, 255)),
+                          static_cast<uint8_t>(std::clamp(cg, 0, 255)),
+                          static_cast<uint8_t>(std::clamp(cb, 0, 255)),
+                          255);
+
             } else {
-                // Simple limb darkening even at distance
-                brightness = StarSurface::limb_darkening(cos_theta, 0.6);
+                // === CORONA + GLOW (outside the disk) ===
+                double corona_r, corona_g, corona_b;
+                StarSurface::compute_corona(r, std::atan2(static_cast<double>(dy), static_cast<double>(dx)),
+                                            time, body.id(), params,
+                                            corona_r, corona_g, corona_b);
+
+                // Additional soft glow layer (scattered light halo)
+                double glow = std::exp(-(r - 1.0) * 2.0) * 0.4;
+
+                // Combine corona and glow
+                double total_r = corona_r + glow;
+                double total_g = corona_g + glow * 0.9;
+                double total_b = corona_b + glow * 0.7;
+
+                // Skip if too dim
+                if (total_r < 0.005 && total_g < 0.005 && total_b < 0.005) continue;
+
+                // Compute alpha: fade out at corona edge
+                double fade_start = 2.5; // Start fading at 2.5 radii
+                double alpha = 255.0;
+                if (r > fade_start) {
+                    alpha = 255.0 * std::max(0.0, 1.0 - (r - fade_start) / (3.0 - fade_start));
+                }
+
+                add_pixel(px, py,
+                          static_cast<uint8_t>(std::clamp(static_cast<int>(color.r * total_r), 0, 255)),
+                          static_cast<uint8_t>(std::clamp(static_cast<int>(color.g * total_g), 0, 255)),
+                          static_cast<uint8_t>(std::clamp(static_cast<int>(color.b * total_b), 0, 255)),
+                          static_cast<uint8_t>(static_cast<int>(alpha)));
             }
-
-            // Apply brightness to color
-            int cr = static_cast<int>(color.r * brightness);
-            int cg = static_cast<int>(color.g * brightness);
-            int cb = static_cast<int>(color.b * brightness);
-
-            set_pixel(px, py, static_cast<float>(sz),
-                      static_cast<uint8_t>(std::min(255, cr)),
-                      static_cast<uint8_t>(std::min(255, cg)),
-                      static_cast<uint8_t>(std::min(255, cb)),
-                      255);
-        }
-    }
-
-    // Glow halo around the star
-    int glow_r = pixel_r + std::max(3, pixel_r / 3);
-    for (int dy = -glow_r; dy <= glow_r; ++dy) {
-        for (int dx = -glow_r; dx <= glow_r; ++dx) {
-            double r2 = static_cast<double>(dx * dx + dy * dy) / (pixel_r * pixel_r);
-            if (r2 <= 1.0 || r2 > static_cast<double>(glow_r * glow_r) / (pixel_r * pixel_r)) continue;
-
-            int px = screen_x + dx;
-            int py = screen_y + dy;
-
-            // Exponential decay outside the disk
-            double r = std::sqrt(r2);
-            double glow = std::exp(-(r - 1.0) * 3.0) * 0.6;
-
-            add_pixel(px, py,
-                      static_cast<uint8_t>(color.r * glow),
-                      static_cast<uint8_t>(color.g * glow),
-                      static_cast<uint8_t>(color.b * glow),
-                      180);
         }
     }
 }
