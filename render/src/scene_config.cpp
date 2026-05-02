@@ -100,6 +100,32 @@ SceneConfig SceneConfig::from_yaml(const std::string& filepath) {
                 config.keyframes.push_back(ckf);
             }
         }
+        // Parse lock definitions and expand into keyframes
+        if (cam["lock"]) {
+            for (const auto& lk : cam["lock"]) {
+                LockDef def;
+                def.target = lk["target"].as<std::string>();
+                def.start = lk["start"].as<double>();
+                def.end = lk["end"].as<double>();
+                if (lk["offset"]) {
+                    def.offset = parse_vec3(lk["offset"]);
+                }
+                config.locks.push_back(def);
+
+                // Expand lock into two keyframes (start and end)
+                CameraKeyframe kf_start;
+                kf_start.time = def.start;
+                kf_start.position = PositionSpec::body_ref(def.target, def.offset);
+                kf_start.look_at = PositionSpec::body_ref(def.target);
+                config.keyframes.push_back(kf_start);
+
+                CameraKeyframe kf_end;
+                kf_end.time = def.end;
+                kf_end.position = PositionSpec::body_ref(def.target, def.offset);
+                kf_end.look_at = PositionSpec::body_ref(def.target);
+                config.keyframes.push_back(kf_end);
+            }
+        }
     }
 
     return config;

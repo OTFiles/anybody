@@ -1,5 +1,5 @@
-# Anybody Render Example Script
-# Three-body system with cinematic camera movement
+# Anybody 渲染器示例脚本
+# 三体系统 + 电影式相机运动
 
 output:
   file: "output.mp4"
@@ -34,27 +34,29 @@ camera:
   fov: 60.0
   interpolation: "smoothstep"
   keyframes:
-    # Start with a wide shot
+    # 开场广角镜头
     - time: 0.0
       position: [0, 5, -20]
       look_at: [0, 0, 0]
-
-    # Move closer to Alpha
-    - time: 3.0
-      position: { ref: "Alpha", offset: [0, 2, -5] }
-      look_at: { ref: "Alpha" }
-
-    # Pan to Beta
-    - time: 5.0
-      position: { ref: "Beta", offset: [1, 0, -3] }
-      look_at: { ref: "Beta" }
-
-    # Pull back to wide shot
+    # 拉回广角
     - time: 7.0
       position: [-5, 8, -15]
       look_at: [0, 0, 0]
-
-    # Final position
+    # 最终位置
     - time: 10.0
       position: [0, 3, -25]
       look_at: [0, 0, 0]
+
+  # 简化语法：锁定跟踪恒星
+  lock:
+    # 跟踪 Alpha（3.0 ~ 5.0 年）
+    - target: "Alpha"
+      start: 3.0
+      end: 5.0
+      offset: [0, 2, -5]
+
+    # 跟踪 Beta（5.0 ~ 7.0 年）
+    - target: "Beta"
+      start: 5.0
+      end: 7.0
+      offset: [1, 0, -3]

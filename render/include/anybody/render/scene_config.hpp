@@ -40,6 +40,15 @@ struct SceneConfig {
     Camera::Interpolation interpolation = Camera::Interpolation::Smoothstep;
     std::vector<CameraKeyframe> keyframes;
 
+    // Lock definitions (expanded into keyframes during parsing)
+    struct LockDef {
+        std::string target;     ///< Body name to track
+        double start;           ///< Start time
+        double end;             ///< End time
+        Vector3 offset{0,0,0};  ///< Camera position offset from target
+    };
+    std::vector<LockDef> locks;
+
     /// Parse a YAML file into a SceneConfig.
     /// Throws std::runtime_error on parse errors.
     static SceneConfig from_yaml(const std::string& filepath);
