@@ -124,8 +124,8 @@ R = 0.05 · M^0.57   (AU)
 
 ### 参考算法
 
-- [Tanner Helland 黑体颜色近似](https://tannerhelland.com/2012/09/18/convert-temperature-rgb-algorithm.html) — 恒星温度到 RGB 映射
-- [Stefan Gustavson Simplex Noise](https://weber.itn.liu.se/~stegu/simplexnoise/) — 3D simplex 噪声算法（星面程序化纹理）
+- **Tanner Helland 黑体颜色近似** 恒星温度到 RGB 映射
+- **Stefan Gustavson Simplex Noise** — 3D simplex 噪声算法（星面程序化纹理）
 
 ## 许可证
 
